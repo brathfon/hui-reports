@@ -19,7 +19,7 @@ const scriptname = path.basename(process.argv[1]);
 console.log(`arguments passed in ${util.inspect(argv, false, null)}`);
 
 const printUsage = function () {
-  console.log(`Usage: ${scriptname} --web <web export file ex: 2023-3rd-quarter.1.all-areas.tsv> --rpc <result physical chemical file ex: resultphyschem.tsv>`);
+  console.log(`Usage: ${scriptname} --web <web export file ex: 2026-3rd-quarter.0.tsv> --rpc <result physical chemical file ex: resultphyschem.tsv>`);
 }
 
 if (argv.help || argv.h ) {
@@ -29,7 +29,7 @@ if (argv.help || argv.h ) {
 
 const webExportFile: string | undefined = argv.web ?? argv.w;
 if (! webExportFile) {
-  console.log("ERROR: you must specify a web export file. ex: 2023-3rd-quarter.1.all-areas.tsv");
+  console.log("ERROR: you must specify a web export file. ex: 2026-3rd-quarter.0.tsv");
   printUsage();
   process.exit(1);
 }

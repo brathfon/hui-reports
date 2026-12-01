@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 
-// Despite the file name, this reads a web export file (ex: 2023-3rd-quarter.1.all-areas.tsv),
+// Despite the file name, this reads a web export file (ex: 2026-3rd-quarter.0.tsv, or 2023-3rd-quarter.1.all-areas.tsv before 2026),
 // which used to be dumped from the MySQL database.
 
 // a type rather than an interface so it can be used where a Record<string, string> is expected
@@ -35,37 +35,48 @@ export const readWebExportFile = function(webExportFile: string): Record<string,
   const locDateHash: Record<string, WebExportSample> = {};
 
   const contents = fs.readFileSync(webExportFile, 'utf8')
-  //console.log("contents: " + contents);
   const lines = contents.split("\n");
-  for (let i = 0; i < lines.length; ++i) {
-      const lineCount = i + 1;
+  // Columns are found by their header names, so files from before and after the Region and
+  // Enterococcus columns were added can both be read.
+  const header = lines[0].split("\t").map(name => name.trim());
+  const column = (name: string): number => {
+    const index = header.indexOf(name);
+    if (index === -1) {
+      throw new Error(`web export file ${webExportFile} has no "${name}" column`);
+    }
+    return index;
+  };
+  const columns: Record<keyof WebExportSample, number> = {
+    SampleID:  column('SampleID'),
+    SiteName:  column('SiteName'),
+    Location:  column('Station'),
+    Session:   column('Session'),
+    Date:      column('Date'),
+    Time:      column('Time'),
+    Temp:      column('Temp'),
+    Salinity:  column('Salinity'),
+    DO:        column('DO'),
+    'DO%':     column('DO_sat'),
+    pH:        column('pH'),
+    Turbidity: column('Turbidity'),
+    TotalN:    column('TotalN'),
+    TotalP:    column('TotalP'),
+    Phosphate: column('Phosphate'),
+    Silicate:  column('Silicate'),
+    NNN:       column('NNN'),
+    NH4:       column('NH4'),
+    Lat:       column('Lat'),
+    Long:      column('Long'),
+    QA_Issues: column('QA issues or comments'),
+  };
+  for (let i = 1; i < lines.length; ++i) {
       const pieces = lines[i].split("\t");
-     // console.log("line " + lineCount + " line length " + pieces.length + " : " + lines[i]);
-     // for (j = 0; j < pieces.length; ++j) { console.log(j + "\t" + pieces[j]); }
-      if ((lineCount > 1) && (pieces.length > 4)){  // skip the header line some short last line
-        siteSamples.push({
-          SampleID:  pieces[1],
-          SiteName:  pieces[2],
-          Location:  pieces[3],
-          Session:   pieces[4],
-          Date:      pieces[5],
-          Time:      pieces[6],
-          Temp:      pieces[7],
-          Salinity:  pieces[8],
-          DO:        pieces[9],
-          'DO%':     pieces[10],
-          pH:        pieces[11],
-          Turbidity: pieces[12],
-          TotalN:    pieces[13],
-          TotalP:    pieces[14],
-          Phosphate: pieces[15],
-          Silicate:  pieces[16],
-          NNN:       pieces[17],
-          NH4:       pieces[18],
-          Lat:       pieces[19],
-          Long:      pieces[20],
-          QA_Issues: pieces[21],
-        });
+      if (pieces.length > 4) {  // skip a short last line
+        const sample = {} as WebExportSample;
+        for (const key of Object.keys(columns) as (keyof WebExportSample)[]) {
+          sample[key] = (pieces[columns[key]] ?? '').replace(/\r$/, '');
+        }
+        siteSamples.push(sample);
       }
   }
 

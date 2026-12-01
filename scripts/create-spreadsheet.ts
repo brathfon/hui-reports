@@ -18,6 +18,7 @@ const NUMBER_FORMATS: Record<string, string> = {
   Silicate:   '0.00',
   NNN:        '0.00',
   NH4:        '0.00',
+  Enterococcus: '0.0',
   Temp:       '0.0',
   Salinity:   '0.0',
   DO_sat:     '0.0',
@@ -38,42 +39,23 @@ const COLUMN_WIDTHS: Record<string, number> = {
   Long:     13,
 };
 
-function parseBasename(basename: string): { region: string; yearQuarter: string; version: string } {
-  // e.g. "2025-4th-quarter.0.south-maui"
+function parseBasename(basename: string): { yearQuarter: string; version: string } {
+  // e.g. "2026-3rd-quarter.0"
   const parts = basename.split('.');
-  if (parts.length !== 3) {
-    throw new Error(`Expected basename like "2025-4th-quarter.0.south-maui", got: ${basename}`);
+  if (parts.length !== 2) {
+    throw new Error(`Expected basename like "2026-3rd-quarter.0", got: ${basename}`);
   }
   return {
-    yearQuarter: parts[0], // "2025-4th-quarter"
+    yearQuarter: parts[0], // "2026-3rd-quarter"
     version:     parts[1], // "0"
-    region:      parts[2], // "south-maui"
   };
 }
 
-// The web export names its files after the report region with "-maui" on the end, even for
-// Lanai and Molokai (ex: 2026-2nd-quarter.0.lanai-maui.tsv), so accept both forms.
-const REGIONS: Record<string, { template: string; outputRegion: string }> = {
-  'south-maui':   { template: 'South-Maui', outputRegion: 'south-maui' },
-  'west-maui':    { template: 'West-Maui',  outputRegion: 'west-maui' },
-  'lanai':        { template: 'Lanai',      outputRegion: 'lanai' },
-  'lanai-maui':   { template: 'Lanai',      outputRegion: 'lanai' },
-  'molokai':      { template: 'Molokai',    outputRegion: 'molokai' },
-  'molokai-maui': { template: 'Molokai',    outputRegion: 'molokai' },
-};
+// One template for all of the regions. Its "meta data" sheet describes the columns.
+const TEMPLATE_FILE = path.join(REPORTS_DIR, 'web-export-starting-file.xlsx');
 
-function regionInfo(region: string): { template: string; outputRegion: string } {
-  const info = REGIONS[region];
-  if (!info) throw new Error(`Unknown region "${region}". Expected one of: ${Object.keys(REGIONS).join(', ')}`);
-  return info;
-}
-
-function regionToTemplateFile(region: string): string {
-  return path.join(REPORTS_DIR, `web-export-starting-file-${regionInfo(region).template}.xlsx`);
-}
-
-function outputFilename(region: string, yearQuarter: string, version: string): string {
-  return `hui-${regionInfo(region).outputRegion}-thru-${yearQuarter}.${version}.xlsx`;
+function outputFilename(yearQuarter: string, version: string): string {
+  return `hui-thru-${yearQuarter}.${version}.xlsx`;
 }
 
 // Parse MM/DD/YY date strings (as used in the TSV) into Date objects
@@ -116,18 +98,18 @@ async function main() {
   const basename = process.argv[2];
   if (!basename) {
     console.error('Usage: create-spreadsheet <basename>');
-    console.error('Example: create-spreadsheet 2025-4th-quarter.0.south-maui');
+    console.error('Example: create-spreadsheet 2026-3rd-quarter.0');
     process.exit(1);
   }
 
-  const { region, yearQuarter, version } = parseBasename(basename);
+  const { yearQuarter, version } = parseBasename(basename);
 
   const tsvPath = path.join(REPORTS_DIR, `${basename}.tsv`);
   if (!fs.existsSync(tsvPath)) {
     throw new Error(`TSV file not found: ${tsvPath}`);
   }
 
-  const templatePath = regionToTemplateFile(region);
+  const templatePath = TEMPLATE_FILE;
   if (!fs.existsSync(templatePath)) {
     throw new Error(`Template not found: ${templatePath}`);
   }
@@ -188,7 +170,7 @@ async function main() {
   dataSheet.views = [{ state: 'normal', activeCell: 'A1' }];
   workbook.views = [{ activeTab: 0, x: 0, y: 0, width: 17142, height: 10260, firstSheet: 0, visibility: 'visible' }];
 
-  const outName = outputFilename(region, yearQuarter, version);
+  const outName = outputFilename(yearQuarter, version);
   const outPath = path.join(REPORTS_DIR, outName);
   console.log(`Saving: ${outName}`);
   await workbook.xlsx.writeFile(outPath);

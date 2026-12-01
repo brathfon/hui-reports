@@ -12,8 +12,6 @@ import * as rsgs from '../../lib/readSiteGdriveSheet';
 
 const argv = minimist(process.argv.slice(2));
 const scriptname = path.basename(process.argv[1]);
-console.log(`arguments passed in ${util.inspect(argv, false, null)}`);
-
 
 const printUsage = function () {
   console.log(`Usage: ${scriptname} --wxf <web export file> --sites <site data file> --csvfile <comma separated output file> `);
@@ -74,10 +72,6 @@ const writeStringToFile = function (filePath: string, aString: string): void {
 */
 // key is Hui site ID, value is the corresponding aqualink site ID
 const getSiteData = function (): Record<string, string> {
-
-  console.log("In getSiteData");
-
-
   /*
    readSiteGdriveSheet returns a object with keys as Hui Site ids and
    and a value with is an object with site information from the "Site Codes"
@@ -157,48 +151,55 @@ const getSiteData = function (): Record<string, string> {
   ],
 
 */
-const getSamples = function (): string[][] {
-
-  console.log("In getSamples");
-
-  // skip first header line, and blank lines
-  return ru.tsvFileToArrayOfArrays(webExportFile, 1).filter(function (sampleArray) { return sampleArray.length > 1});
+// The samples are returned as objects keyed by the web export's column headers, so adding or
+// moving columns in the web export does not change what is sent to Aqualink.
+const getSamples = function (): Record<string, string>[] {
+  const [header, ...rows] = ru.tsvFileToArrayOfArrays(webExportFile);
+  for (const name of ['SampleID', 'SiteName', 'Station', 'Date', 'Time', 'Temp', 'Salinity', 'DO', 'DO_sat', 'pH',
+                      'Turbidity', 'TotalN', 'TotalP', 'Phosphate', 'Silicate', 'NNN', 'NH4']) {
+    if (! header.includes(name)) {
+      console.error(`ERROR: the web export file has no "${name}" column`);
+      process.exit(1);
+    }
+  }
+  // skip blank lines
+  return rows.filter(row => row.length > 1).map(row => {
+    const sample: Record<string, string> = {};
+    header.forEach((name, i) => { sample[name] = row[i] ?? ''; });
+    return sample;
+  });
 };
 
 
 
-const createAqualinkFile = function (huiToAqualinkSitesKV: Record<string, string>, samples: string[][]): void {
-
-  console.log("In createAqualinkFile");
-
+const createAqualinkFile = function (huiToAqualinkSitesKV: Record<string, string>, samples: Record<string, string>[]): void
+{
   const sampleList = [];
 
   const stationsWithNoAqualinkID = new Set<string>();
 
-  for (const sampleArray of samples) {
+  for (const sample of samples) {
 
-    const station = sampleArray[3];
-
-
+    const station = sample.Station;
     if (huiToAqualinkSitesKV[station]) {
 
-      const obj = { 'sample_ID' : sampleArray[1],
-                    'site_name' : sampleArray[2],
-                    'station' : sampleArray[3],  // skip 4, session ID, not needed
-                    'the_date' : sampleArray[5],
-                    'the_time': sampleArray[6],
-                    'temperature' : sampleArray[7],
-                    'salinity' : sampleArray[8],
-                    'dissolved_oxygen' : sampleArray[9],
-                    'dissolved_oxygen_pct' : sampleArray[10],
-                    'pH' : sampleArray[11],
-                    'turbidity' : sampleArray[12],
-                    'total_N' : sampleArray[13],
-                    'total_P' : sampleArray[14],
-                    'phosphate' : sampleArray[15],
-                    'silicate' : sampleArray[16],
-                    'NNN' : sampleArray[17],
-                    'NH4' : sampleArray[18]
+      const obj = { 'sample_ID' : sample.SampleID,
+                    'site_name' : sample.SiteName,
+                    'station' : sample.Station,
+                    'the_date' : sample.Date,
+                    'the_time': sample.Time,
+                    'temperature' : sample.Temp,
+                    'salinity' : sample.Salinity,
+                    'dissolved_oxygen' : sample.DO,
+                    'dissolved_oxygen_pct' : sample.DO_sat,
+                    'pH' : sample.pH,
+                    'turbidity' : sample.Turbidity,
+                    'total_N' : sample.TotalN,
+                    'total_P' : sample.TotalP,
+                    'phosphate' : sample.Phosphate,
+                    'silicate' : sample.Silicate,
+                    'NNN' : sample.NNN,
+                    'NH4' : sample.NH4
               };
 
         sampleList.push(obj);

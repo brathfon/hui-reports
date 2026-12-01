@@ -47,7 +47,7 @@ const TEAM_TABS = [
   'Team Wailea-Makena',
   'Team North Kihei',
   "Team Lana'i",
-  // "Team Moloka'i",  // Moloka'i is left out until its Site Codes and Report Constants rows are complete
+  "Team Moloka'i",
   'Team Olowalu',
   'Team Wailea',
 ];
@@ -55,7 +55,6 @@ const TEAM_TABS = [
 // Non-team tabs: downloaded verbatim with no transformation
 const VERBATIM_TABS = [
   'Site Codes',
-  'Report Constants',
   'Report QA Comments',
 ];
 

@@ -23,7 +23,7 @@ const LOCAL_NUTRIENT_DATA_DIR = path.resolve(__dirname, '../data/nutrient-data')
 // Maps Drive top-level folder names to local subdirectory names
 const REGION_MAP: Record<string, string> = {
   'Lanai':      'lanai',
-  // 'Molokai':    'molokai',  // Moloka'i is left out until its Site Codes and Report Constants rows are complete
+  'Molokai':    'molokai',
   'South-Maui': 'south-maui',
   'West-Maui':  'west-maui',
 };
@@ -55,7 +55,8 @@ const DRIVE_OPTS = {
 const SKIP_PATTERNS = [
   /\.bad\./i,
   /\.orig\./i,
-  /_original\.xls$/i,
+  /\.orig$/i,          // ex: MNMRC_062322_W.Maui.xls.orig
+  /_original\.xlsx?$/i,
   /\.needs-redone/i,
   /\.has-bad-sample/i,
   /\.IDs-fixed-but/i,
@@ -66,9 +67,12 @@ function shouldSkip(name: string): boolean {
   return SKIP_PATTERNS.some(p => p.test(name));
 }
 
+// The lab sends .xls files, but corrected copies are sometimes saved as .xlsx
+const SPREADSHEET_EXTENSION = /\.xlsx?$/i;
+
 // A corrected copy of a lab file replaces the original. The QA team has named these both
 // MNMRC_X.fixed.xls and MNMRC_X_rev.xls (and _rev2, etc. for later corrections).
-const REVISION_SUFFIX = /(\.fixed|_rev\d*)(\.(?:xls|csv))$/i;
+const REVISION_SUFFIX = /(\.fixed|_rev\d*)(\.(?:xlsx?|csv))$/i;
 
 function isRevision(name: string): boolean {
   return REVISION_SUFFIX.test(name);
@@ -79,14 +83,19 @@ function originalName(name: string): string {
   return name.replace(REVISION_SUFFIX, '$2');
 }
 
+/** The name without its .xls, .xlsx or .csv extension */
+function stem(name: string): string {
+  return name.replace(/\.(?:xlsx?|csv)$/i, '');
+}
+
 /**
- * Given a list of .xls files in one folder, filters out original versions when a
- * revision exists. E.g. if both MNMRC_X.xls and MNMRC_X_rev.xls are present, only
- * the revision is kept.
+ * Given a list of spreadsheet files in one folder, filters out original versions when a
+ * revision exists. E.g. if both MNMRC_X.xls and MNMRC_X_rev.xlsx are present, only
+ * the revision is kept. The extension is ignored, since a revision may be saved as .xlsx.
  */
 function preferRevisions(files: { id: string; name: string }[]): { id: string; name: string }[] {
-  const revisedOriginals = new Set(files.filter(f => isRevision(f.name)).map(f => originalName(f.name)));
-  return files.filter(f => !revisedOriginals.has(f.name));
+  const revisedOriginals = new Set(files.filter(f => isRevision(f.name)).map(f => stem(originalName(f.name))));
+  return files.filter(f => !revisedOriginals.has(stem(f.name)));
 }
 
 async function listFolders(drive: any, parentId: string): Promise<{ id: string; name: string }[]> {
@@ -99,19 +108,24 @@ async function listFolders(drive: any, parentId: string): Promise<{ id: string; 
   return res.data.files ?? [];
 }
 
-async function listXlsFiles(drive: any, parentId: string): Promise<{ id: string; name: string }[]> {
+// Lists the lab spreadsheets in a year folder. Files that are not .xls or .xlsx (ex: a Google
+// Sheet or a PDF) are returned separately so they can be reported instead of silently ignored.
+async function listSpreadsheetFiles(drive: any, parentId: string): Promise<{ files: { id: string; name: string }[]; others: string[] }> {
   const res = await drive.files.list({
     ...DRIVE_OPTS,
-    q: `'${parentId}' in parents and trashed = false and (name contains '.xls')`,
+    q: `'${parentId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
     fields: 'files(id, name)',
-    pageSize: 200,
+    pageSize: 1000,
   });
-  const all = (res.data.files ?? []).filter((f: any) => /\.xls$/i.test(f.name) && !shouldSkip(f.name));
-  return preferRevisions(all);
+  const all: { id: string; name: string }[] = res.data.files ?? [];
+  const files = all.filter(f => SPREADSHEET_EXTENSION.test(f.name) && !shouldSkip(f.name));
+  const others = all.filter(f => !SPREADSHEET_EXTENSION.test(f.name) && !shouldSkip(f.name)).map(f => f.name);
+  return { files: preferRevisions(files), others };
 }
 
-async function collectDriveFiles(drive: any): Promise<DriveFile[]> {
+async function collectDriveFiles(drive: any): Promise<{ files: DriveFile[]; others: string[] }> {
   const files: DriveFile[] = [];
+  const others: string[] = [];  // region/year/name of files that are not .xls or .xlsx
   const regionFolders = await listFolders(drive, DRIVE_ROOT_FOLDER_ID);
 
   for (const regionFolder of regionFolders) {
@@ -129,14 +143,17 @@ async function collectDriveFiles(drive: any): Promise<DriveFile[]> {
         continue;
       }
 
-      const xlsFiles = await listXlsFiles(drive, yearFolder.id);
-      for (const f of xlsFiles) {
+      const listed = await listSpreadsheetFiles(drive, yearFolder.id);
+      for (const f of listed.files) {
         files.push({ id: f.id, name: f.name, region: localRegion, folderYear });
+      }
+      for (const name of listed.others) {
+        others.push(`${regionFolder.name}/${yearFolder.name}/${name}`);
       }
     }
   }
 
-  return files;
+  return { files, others };
 }
 
 // ── Date normalization ───────────────────────────────────────────────────────
@@ -178,11 +195,11 @@ function normalizeDatePart(datePart: string, folderYear: number): { normalized: 
 // ── Filename parsing ─────────────────────────────────────────────────────────
 
 /**
- * Converts a Drive .xls filename to the local .csv filename.
+ * Converts a Drive .xls or .xlsx filename to the local .csv filename.
  * Returns null if the filename doesn't match the expected MNMRC/TNC pattern.
  */
 function toLocalName(driveFile: DriveFile): { localName: string; dateNote?: string } | null {
-  const base = driveFile.name.replace(/\.xls$/i, '');
+  const base = driveFile.name.replace(SPREADSHEET_EXTENSION, '');
 
   // Match: PREFIX_DDDDDD[_rest]  where PREFIX is MNMRC or TNC
   const m = base.match(/^(MNMRC|TNC)_(\d{6})(_.+)?$/);
@@ -240,8 +257,8 @@ async function main(): Promise<void> {
   const drive = google.drive({ version: 'v3', auth });
 
   console.log('Listing Drive files...\n');
-  const driveFiles = await collectDriveFiles(drive);
-  console.log(`Found ${driveFiles.length} .xls files on Drive.\n`);
+  const { files: driveFiles, others: otherFiles } = await collectDriveFiles(drive);
+  console.log(`Found ${driveFiles.length} .xls/.xlsx files on Drive.\n`);
 
   const actions: FileAction[] = [];
   const unparseable: DriveFile[] = [];
@@ -268,7 +285,7 @@ async function main(): Promise<void> {
     let status: 'exists' | 'download';
     let replaces: string[] = [];
 
-    if (/\.fixed\.xls$/i.test(df.name) && sessionPrefix) {
+    if (/\.fixed\.xlsx?$/i.test(df.name) && sessionPrefix) {
       const sessionCsvs = localFiles.filter(f => f.startsWith(sessionPrefix) && f.endsWith('.csv'));
       if (sessionCsvs.some(f => f.includes('.fixed'))) {
         status = 'exists';
@@ -302,6 +319,7 @@ async function main(): Promise<void> {
   if (converted.length)  console.log(`Date format converted: ${converted.length}`);
   if (ambiguous.length)  console.log(`Date format ambiguous: ${ambiguous.length}`);
   if (unparseable.length) console.log(`Unrecognized names:    ${unparseable.length}`);
+  if (otherFiles.length)  console.log(`Not .xls or .xlsx:     ${otherFiles.length}`);
 
   if (toDownload.length) {
     console.log('\n── Files to download ────────────────────────────────────────');
@@ -323,6 +341,13 @@ async function main(): Promise<void> {
     console.log('\n── Unrecognized filenames (skipped) ─────────────────────────');
     for (const df of unparseable) {
       console.log(`  ${df.region}/${df.name}`);
+    }
+  }
+
+  if (otherFiles.length) {
+    console.log('\n── Not .xls or .xlsx (skipped; save as Excel if it is lab data) ──');
+    for (const name of otherFiles) {
+      console.log(`  ${name}`);
     }
   }
 

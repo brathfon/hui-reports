@@ -24,7 +24,7 @@ then
 fi
 
 reportBasename=$1
-samplesAllAreasFile=../../reports/web-export-quarterly-reports/$reportBasename.all-areas.tsv
+samplesAllAreasFile=../../reports/web-export-quarterly-reports/$reportBasename.tsv
 sites="../../data/google-drive-downloads/Hui O Ka Wai Ola Data Entry - Site Codes.tsv"
 
 if [[ $# -eq 1 ]]

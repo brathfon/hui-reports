@@ -241,8 +241,7 @@ const readNutrientData = function (sites: Sites): Record<string, NutrientSample>
   // written and was missed, so Lanai nutrient data was not sent to WQX until 2026. Older nutrient
   // directories (such as the test data) only have west-maui and south-maui.
   const combined: rnf.NutrientSamples = {};
-  // Moloka'i is left out until its Site Codes and Report Constants rows are complete. Add 'molokai' back then.
-  for (const region of ['west-maui', 'south-maui', 'lanai']) {
+  for (const region of ['west-maui', 'south-maui', 'lanai', 'molokai']) {
     const directory = path.join(config.nutrientDirectory, region);
     if (! fs.existsSync(directory)) {
       console.log(`-- No nutrient data directory ${directory}`);

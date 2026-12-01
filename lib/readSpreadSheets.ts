@@ -46,7 +46,7 @@ export interface TeamSheetRow {
   Turb3: string;
   'Average Turbidity': string;
   'CV Turbidity': string;
-  blank: string;
+  Enterococcus: string;  // column AL. Only some teams sample it; blank otherwise
   Waves: string;
   Wind: string;
   Stream: string;
@@ -185,7 +185,7 @@ const readTeamSheet = function(teamSheetFile: string, issues: IssueLog): TeamShe
         Turb3:         pieces[34],
         'Average Turbidity': pieces[35],
         'CV Turbidity':      pieces[36],
-        blank:         pieces[37],    // for some reason getting a blank column
+        Enterococcus:  pieces[37],
         Waves:         pieces[38],
         Wind:          pieces[39],
         Stream:        pieces[40],

@@ -8,8 +8,6 @@ import minimist from 'minimist';
 import * as rsgs from '../lib/readSiteGdriveSheet';
 import * as rss from '../lib/readSpreadSheets';
 import * as rnf from '../lib/readSoestFiles';
-import * as rrcf from '../lib/readReportConstantsFile';
-import * as rcp from '../lib/reportConstantsParser';
 import * as rrqacf from '../lib/readReportQACommentsFile';
 import * as rrqacp from '../lib/reportQACommentsParser';
 import * as validator from '../lib/validator';
@@ -36,7 +34,6 @@ interface Config {
   nutrientDirectory: string;
   // the site information comes from a downloaded sheet of the google drive spreadsheet where the insitu data is recorded
   siteFile: string;
-  reportConstantsFile: string;
   reportQACommentsFile: string;
   // Default behavior will be to report samples without nutrient data
   ignoreNoNutrientSamples: boolean;
@@ -72,7 +69,6 @@ const parseArgs = function (): Config {
     googleSheetsDirectory,
     nutrientDirectory,
     siteFile:             path.join(googleSheetsDirectory, "Hui o ka Wai Ola Data Entry - Site Codes.tsv"),
-    reportConstantsFile:  path.join(googleSheetsDirectory, "Hui o ka Wai Ola Data Entry - Report Constants.tsv"),
     reportQACommentsFile: path.join(googleSheetsDirectory, "Hui o ka Wai Ola Data Entry - Report QA Comments.tsv"),
     // if the option is passed in, do not report samples without nutrient data
     ignoreNoNutrientSamples: Boolean(argv.i || argv.inns),
@@ -81,8 +77,7 @@ const parseArgs = function (): Config {
 
 
 // the subdirectories of the nutrient data directory
-// Moloka'i is left out until its Site Codes and Report Constants rows are complete. Add 'molokai' back then.
-const NUTRIENT_REGIONS = ['west-maui', 'south-maui', 'lanai'];
+const NUTRIENT_REGIONS = ['west-maui', 'south-maui', 'lanai', 'molokai'];
 
 const NUTRIENT_COLUMNS = ['TotalN', 'TotalP', 'Phosphate', 'Silicate', 'NNN', 'NH4'] as const;
 const INSITU_COLUMNS   = ['Temp', 'Salinity', 'DO', 'DO%', 'pH', 'Turbidity'] as const;
@@ -105,6 +100,7 @@ interface Sample extends Record<MeasurementColumn, string> {
   Turb2: string;
   Turb3: string;
   Lab: string;
+  Enterococcus: string;  // already checked and normalized by normalizeEnterococcus. Blank if not sampled.
 }
 
 // key is SampleID
@@ -134,7 +130,7 @@ const reportName = function (dataName: MeasurementColumn): string {
 };
 
 // this is how many significate digits should be printed in the report
-const reportPrecision: Record<MeasurementColumn | 'Lat' | 'Long', number> = {
+const reportPrecision: Record<MeasurementColumn | 'Enterococcus' | 'Lat' | 'Long', number> = {
   Temp:      1,
   Salinity:  1,
   DO:        2,
@@ -149,6 +145,8 @@ const reportPrecision: Record<MeasurementColumn | 'Lat' | 'Long', number> = {
   NNN:       2,
   NH4:       2,
 
+  Enterococcus: 1,
+
   Lat:       6,
   Long:      6,
 };
@@ -158,14 +156,6 @@ const getSiteData = function (config: Config, issues: IssueLog): Sites {
 
   console.log("In getSiteData");
   return rsgs.readSiteGdriveSheet(config.siteFile, issues);
-};
-
-
-const getReportConstantsData = function (config: Config): { reportConstantsData: string[][], areaToReportRegion: Record<string, string> } {
-
-  console.log("In getReportConstantsData");
-  const reportConstantsData = rrcf.readFile(config.reportConstantsFile);
-  return { reportConstantsData, areaToReportRegion: rcp.getAreaToReportRegion(reportConstantsData) };
 };
 
 
@@ -207,6 +197,7 @@ const readSpreadSheetData = function (config: Config, issues: IssueLog): Samples
   //
 
   const samples: Samples = {};
+  let badEnterococcusCount = 0;
   for (const labSessionCode in sessions) {
     for (const row of sessions[labSessionCode]) {
       // translate the keys from the spread sheet data into keys from the legacy web export file
@@ -228,6 +219,7 @@ const readSpreadSheetData = function (config: Config, issues: IssueLog): Samples
         Turb3:      row.Turb3,
         Turbidity:  calculateAvgTurbidity(row),
         Lab:        row.Lab,
+        Enterococcus: '',  // set below once it has been checked
         // set the nutrient data to blanks.  It may or may not get updated later when the nutrient data results are received
         TotalN:     '',
         TotalP:     '',
@@ -236,6 +228,16 @@ const readSpreadSheetData = function (config: Config, issues: IssueLog): Samples
         NNN:        '',
         NH4:        '',
       };
+      const enterococcus = normalizeEnterococcus(row.Enterococcus);
+      if (enterococcus === null) {
+        ++badEnterococcusCount;
+        issues.error('sheet-bad-enterococcus',
+          `Enterococcus value "${row.Enterococcus}" is not a number or "<10"`,
+          { sampleId: obj.SampleID, date: isoDateFromShortDate(obj.Date) });
+      }
+      else {
+        obj.Enterococcus = enterococcus;
+      }
       if (samples[obj.SampleID]) {
         issues.error('sheet-duplicate-sample-id', `SampleID appears more than once in the team sheets. Only the last one is reported.`,
           { sampleId: obj.SampleID, date: isoDateFromShortDate(obj.Date) });
@@ -244,7 +246,32 @@ const readSpreadSheetData = function (config: Config, issues: IssueLog): Samples
     }
   }
 
+  if (badEnterococcusCount > 0) {
+    fatal(`${badEnterococcusCount} Enterococcus values could not be read. See the sheet-bad-enterococcus errors.`);
+  }
+
   return samples;
+};
+
+
+// Enterococcus values are entered by hand, so allow for stray spaces (ex: "< 10 ") and thousands
+// separators (ex: "1,106.0"), but anything other than a number or "<10" is a mistake, such as a
+// comment typed in the wrong column. "<10" is below the detection limit (<10 MPN, the samples are
+// diluted 1:10) and is reported as 0, as the QA team asked. "<1" is rejected on purpose: it is the
+// undiluted scale, so it means the value was entered without the dilution factor.
+// Returns the value to report, or null if it is not valid.
+const normalizeEnterococcus = function (value: string): string | null {
+  const compact = value.replace(/\s+/g, '');
+  if (compact === '') {
+    return '';
+  }
+  if (compact === '<10') {
+    return setPrecision('Enterococcus', '0');
+  }
+  if (/^([0-9]+|[0-9]{1,3}(,[0-9]{3})+)(\.[0-9]+)?$/.test(compact)) {
+    return setPrecision('Enterococcus', compact.replace(/,/g, ''));
+  }
+  return null;
 };
 
 
@@ -567,6 +594,7 @@ const createReportFromList = function (context: ReportContext, samples: Sample[]
     "SampleID",
     "SiteName",
     "Station",
+    "Region",
     "Session",
     "Date",
     "Time",
@@ -582,6 +610,7 @@ const createReportFromList = function (context: ReportContext, samples: Sample[]
     "Silicate",
     "NNN",
     "NH4",
+    "Enterococcus",
     "Lat",
     "Long",
     "QA issues or comments",
@@ -611,6 +640,7 @@ const createReportFromList = function (context: ReportContext, samples: Sample[]
       sample.SampleID,
       site.long_name,
       sample.Location,
+      site.Region,
       sample.Session,
       sample.Date,
       sample.Time,
@@ -618,6 +648,7 @@ const createReportFromList = function (context: ReportContext, samples: Sample[]
     for (const column of [...INSITU_COLUMNS, ...NUTRIENT_COLUMNS]) {  // Turbidity is the average turbidity
       columns.push(checkForQAIssues(sample, column, issueDescriptions, context.issues));
     }
+    columns.push(sample.Enterococcus);
     columns.push(setPrecision('Lat', site.lat));
     columns.push(setPrecision('Long', site.lon));
 
@@ -635,15 +666,9 @@ const createReportFromList = function (context: ReportContext, samples: Sample[]
 
 }
 
-/*  Returns a file path with basename to create the files for each geo area */
-
-const getFilePathForGeoArea = function (config: Config, GeoArea: string): string {
-  return path.join(config.directoryForFiles, config.basenameForFiles + `.${GeoArea}-maui.tsv`);
-};
-
-/* get the full file path for the file that has data for all the areas */
-const getFilePathForAllAreas = function (config: Config): string {
-  return path.join(config.directoryForFiles, config.basenameForFiles + ".all-areas.tsv");
+/* the full file path for the report, which has the data for all of the regions */
+const getReportFilePath = function (config: Config): string {
+  return path.join(config.directoryForFiles, config.basenameForFiles + ".tsv");
 };
 
 
@@ -655,21 +680,13 @@ const writeFile = function (filePath: string, dataToWrite: string): void {
 };
 
 
-const createReports = function (config: Config, context: ReportContext, sortedSamples: Sample[], samplesByReportRegion: Record<string, Sample[]>): void {
+const createReport = function (config: Config, context: ReportContext, sortedSamples: Sample[]): void {
 
-  console.log("In createReports");
-
-  console.log("Creating report for all samples");
-
-  writeFile(getFilePathForAllAreas(config), createReportFromList(context, sortedSamples));
-
-  for (const reportRegion in samplesByReportRegion) {
-     console.log("Creating report for report region " + reportRegion);
-     writeFile(getFilePathForGeoArea(config, reportRegion), createReportFromList(context, samplesByReportRegion[reportRegion]));
-  }
+  console.log("In createReport");
+  writeFile(getReportFilePath(config), createReportFromList(context, sortedSamples));
 };
 
-const printLookupData = function (sites: Sites, reportConstantsData: string[][], reportQACommentsData: string[][], areaToReportRegion: Record<string, string>): void {
+const printLookupData = function (sites: Sites, reportQACommentsData: string[][]): void {
 
   console.log("In printLookupData");
   console.log("Number of sites: " + Object.keys(sites).length);
@@ -691,16 +708,8 @@ const printLookupData = function (sites: Sites, reportConstantsData: string[][],
 
 
   console.log("");
-  console.log("Report Constants Data:");
-  console.log(util.inspect(reportConstantsData, false, null));
-
-  console.log("");
   console.log("Report QA Comments Data:");
   console.log(util.inspect(reportQACommentsData, false, null));
-
-  console.log("");
-  console.log("Area to Report Region");
-  console.log(util.inspect(areaToReportRegion, false, null));
 };
 
 
@@ -738,57 +747,30 @@ const sortSamples = function(samples: Samples): Sample[] {
 };
 
 
-const filterSamplesByGeoArea = function(sortedSamples: Sample[], sites: Sites, areaToReportRegion: Record<string, string>, issues: IssueLog): Record<string, Sample[]> {
+// Every sample has to be at a site with a report region. Problems are collected for all of the samples
+// before stopping, so they can all be fixed at once.
+const checkSampleRegions = function(samples: Sample[], sites: Sites, issues: IssueLog): void {
 
-  const samplesByReportRegion: Record<string, Sample[]> = {};
-
-  // Every sample has to map to a report region. Problems are collected for all of the samples
-  // before stopping, so they can all be fixed at once.
   let problemCount = 0;
   const problem = (category: string, message: string, sample: Sample) => {
     ++problemCount;
     issues.error(category, message, { sampleId: sample.SampleID, date: isoDateFromShortDate(sample.Date) });
   };
 
-  for (const sample of sortedSamples) {
-
-    // some convience variables
-    const siteCode   = sample.Location;  // the 3 digit code
-
+  for (const sample of samples) {
+    const siteCode = sample.Location;  // the 3 letter code
     const site = sites[siteCode];
     if (! site) {
-      problem('region-unknown-site', `site code ${siteCode} is not in the Site Codes sheet (or its row there is incomplete)`, sample);
-      continue;
+      problem('region-unknown-site', `site code ${siteCode} is not in the Site Codes sheet`, sample);
     }
-
-    const area = site.Area;
-    if (! area) {
-      problem('region-no-area', `site ${siteCode} has no Area in the Site Codes sheet`, sample);
-      continue;
+    else if (! site.Region) {
+      problem('region-missing', `site ${siteCode} has no Region in the Site Codes sheet`, sample);
     }
-
-    const reportRegion = areaToReportRegion[area]?.toLowerCase();
-    if (! reportRegion) {
-      problem('region-unknown-area', `area "${area}" of site ${siteCode} has no AREA_TO_REPORT_REGION row in the Report Constants sheet`, sample);
-      continue;
-    }
-
-    if (reportRegion === "n/a") {
-      problem('region-not-reported', `area "${area}" of site ${siteCode} is mapped to report region "N/A". All data should map to a valid report region`, sample);
-      continue;
-    }
-
-    if ( ! samplesByReportRegion[reportRegion] ) {
-      samplesByReportRegion[reportRegion] = [];  // haven't seen this reporting region yet, so make an empty list
-    }
-    samplesByReportRegion[reportRegion].push(sample);
   }
 
   if (problemCount > 0) {
-    fatal(`${problemCount} samples could not be mapped to a report region. See the region-* errors.`);
+    fatal(`${problemCount} samples are not at a site with a report region. See the region-* errors.`);
   }
-
-  return samplesByReportRegion;
 };
 
 
@@ -809,18 +791,17 @@ const main = function (): void {
 
   runWithIssueSummary(issues, () => {
     const sites = getSiteData(config, issues);
-    const { reportConstantsData, areaToReportRegion } = getReportConstantsData(config);
     const { reportQACommentsData, sampleIdToQAComments } = getReportQACommentsData(config);
     const samples = readSpreadSheetData(config, issues);
     const nutrientSamples = readNutrientData(config, sites, issues);
     updateSamplesWithNutrientData(samples, nutrientSamples, issues);
     warnAboutUnusedQAComments(sampleIdToQAComments, samples, issues);
-    printLookupData(sites, reportConstantsData, reportQACommentsData, areaToReportRegion);
+    printLookupData(sites, reportQACommentsData);
     const sortedSamples = sortSamples(samples);
-    const samplesByReportRegion = filterSamplesByGeoArea(sortedSamples, sites, areaToReportRegion, issues);
+    checkSampleRegions(sortedSamples, sites, issues);
     const context: ReportContext = { sites, sampleIdToQAComments, ignoreNoNutrientSamples: config.ignoreNoNutrientSamples, issues };
-    createReports(config, context, sortedSamples, samplesByReportRegion);
-  }, "Stopped before all of the report files were written.");
+    createReport(config, context, sortedSamples);
+  }, "Stopped before the report file was written.");
 };
 
 main();
