@@ -2,10 +2,10 @@
 
 ###################################################################################
 #
-# Downloads the Hui's results from the Water Quality Portal (WQP) into a new folder in
-# ./check-wqx/wqx-wqp-downloads. This replaces exporting the Result Detail Export from the WQX
-# web site: WQP publishes the data submitted to WQX, and the download takes seconds instead of
-# a 30 minute export.
+# Downloads the Hui's results and monitoring locations from the Water Quality Portal (WQP) into a
+# new folder in ./check-wqx/wqx-wqp-downloads. This replaces exporting the Result Detail Export and
+# the Monitoring Location Detail Export from the WQX web site: WQP publishes the data submitted to
+# WQX, and the download takes seconds instead of a 30 minute export.
 #
 # Args:
 # $1 the name of the folder to create in ./check-wqx/wqx-wqp-downloads
@@ -15,6 +15,7 @@
 # resulting file:
 #
 #  ./check-wqx/wqx-wqp-downloads/20261007a-wqx-2nd-quarter-2026-sync-prep/resultphyschem.tsv
+#  ./check-wqx/wqx-wqp-downloads/20261007a-wqx-2nd-quarter-2026-sync-prep/station.tsv
 #
 # which can be passed to ./run-create-wqx-activities-and-results.sh using the same folder name.
 #
@@ -56,6 +57,25 @@ then
   echo "ERROR: the download did not contain resultphyschem.tsv"
   exit 1
 fi
+
+# The monitoring locations (sites) in WQX. create-wqx-activities-and-results.ts uses these to find
+# sites that need to be added to WQX before the results can be loaded.
+echo "Downloading monitoring locations from the Water Quality Portal into $downloadDir"
+curl --fail --silent --show-error --retry 3 -X POST \
+    --header 'Content-Type: application/json' --header 'Accept: application/zip' \
+    -d '{"organization":["HUIWAIOLA_WQX"],"providers":["STORET"]}' \
+    'https://www.waterqualitydata.us/data/Station/search?mimeType=tsv&zip=yes' \
+    --output "$downloadDir/station.zip" || { echo "ERROR: monitoring location download failed"; exit 1; }
+
+unzip -o -q "$downloadDir/station.zip" -d "$downloadDir" || { echo "ERROR: could not unzip the monitoring location download"; exit 1; }
+rm "$downloadDir/station.zip"
+
+if [ ! -s "$downloadDir/station.tsv" ]
+then
+  echo "ERROR: the download did not contain station.tsv"
+  exit 1
+fi
+echo "Monitoring locations:   $(( $(wc -l < "$downloadDir/station.tsv") - 1 ))"
 
 # WQP is only as current as the last WQX submission it has picked up, so show how recent the data is
 # to check that the last load made it in.

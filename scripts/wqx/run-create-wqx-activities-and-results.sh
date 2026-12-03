@@ -16,6 +16,9 @@
 #
 #  2024-3rd-quarter.0.existing-update.txt
 #  2024-3rd-quarter.0.new-add.txt
+#  2024-3rd-quarter.0.add-sites.csv   only when there are sites that are not in WQX yet. Import it as
+#                                     Monitoring Locations (import-configurations/Hui Monitoring Locations - v3.cfg)
+#                                     before the other files.
 #
 ###################################################################################
 
@@ -46,11 +49,22 @@ fi
 
 echo "Comparing against WQX results in $wqxResultsDetailExportFile"
 
+# station.tsv (from ./download-wqp-results.sh) is used to find sites that need to be added to WQX
+stationArgs=()
+stationFile="$wqxDownloadsDir/$1/station.tsv"
+if [ -f "$stationFile" ]
+then
+  stationArgs=(--stations "$stationFile")
+else
+  echo "WARNING: no station.tsv in $wqxDownloadsDir/$1, so new sites will not be found. Use ./download-wqp-results.sh to get it."
+fi
+
 ./create-wqx-activities-and-results.ts  \
     -o ./load-files  \
     -b $basename  \
     -g ../../data/google-drive-downloads/ \
     -n ../../data/nutrient-data/  \
-    -w "$wqxResultsDetailExportFile"
+    -w "$wqxResultsDetailExportFile" \
+    "${stationArgs[@]}"
 
 exit 0

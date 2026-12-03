@@ -11,6 +11,7 @@ import * as rnf from '../../lib/readSoestFiles';
 //import * as rrf from '../../lib/readWQXWebResultsFile';  // currently deprecated unless simpler ResultsExport.xlsx becomes available again from WQX
 import * as rrf from '../../lib/readWQXWebResultDetailFile';  // reads new 256 column ResultDetailExport file as of 11/6/23
 import * as rwqp from '../../lib/readWQPResultFile';  // reads resultphyschem.tsv from the Water Quality Portal
+import { readWQPStationFile } from '../../lib/readWQPStationFile';  // reads station.tsv from the Water Quality Portal
 import type { Sites } from '../../lib/readSiteGdriveSheet';
 import type { NutrientSample } from '../../lib/readSoestFiles';
 import type { WQXSample } from '../../lib/readWQXWebResultDetailFile';
@@ -23,12 +24,14 @@ const scriptname = path.basename(process.argv[1]);
 console.log(`arguments passed in ${util.inspect(argv, false, null)}`);
 
 const printUsage = function () {
-  console.log(`Usage: ${scriptname} --odir <directory to write files> --bname <basename for the files> --gsdir <Google sheets directory> --ndir <nutrient data directory> [--wqx <wqx results file>] [--inns] [--sid sampleID]`);
+  console.log(`Usage: ${scriptname} --odir <directory to write files> --bname <basename for the files> --gsdir <Google sheets directory> --ndir <nutrient data directory> [--wqx <wqx results file>] [--stations <station.tsv>] [--inns] [--sid sampleID]`);
   console.log(`optional:`);
   console.log(`  --inns                    Ignore no nutrient data lines. They will not be included in the data.`);
   console.log(`  --sid                     Get the data for a certain sampleID.  Mainly for testing or correcting a mistake.`);
   console.log(`  --wqx <wqx results file>  Downloaded tab separated file of results from wqx to compare to google sheets data and create insert, update and delete files.`);
   console.log(`                            Either the Result Detail Export from the WQX web site or resultphyschem.tsv from the Water Quality Portal.`);
+  console.log(`  --stations <station.tsv>  Monitoring locations downloaded from the Water Quality Portal. Sites in the load files that are not in WQX`);
+  console.log(`                            are written to add-sites files, which must be imported into WQX before the load files.`);
 }
 
 if (argv.help || argv.h ) {
@@ -64,6 +67,8 @@ interface Config {
   requestedSampleID: string;
   // "" means no WQX file to compare against
   wqxFile: string;
+  // "" means the monitoring locations in WQX are not checked
+  stationFile: string;
 }
 
 const googleSheetsDirectory = requiredArg('g', 'gsdir', "you must specify a google spread sheet directory for reading the exported data");
@@ -79,6 +84,7 @@ const config: Config = {
   requestedSampleID:     optionalArg('s', 'sid'),
   //  was a wqx file specified so to compare to find new or modified or removed data?
   wqxFile:               optionalArg('w', 'wqx'),
+  stationFile:           optionalArg('l', 'stations'),
 };
 
 // some of the optional args can be conflicting.  requestedSampleID and wqxFile don't make sense together
@@ -843,9 +849,16 @@ interface Comparison {
 /* ****************************************************************************************
 **************************************************************************************** */
 
-const createTSVfileForImport = function (comparison: Comparison | null, sortedSamples: GSSample[]): void {
+// Writes the load files and returns the paths of the files with results in them (not the delete file).
+const createTSVfileForImport = function (comparison: Comparison | null, sortedSamples: GSSample[]): string[] {
 
   console.log("In createTSVfileForImport");
+
+  const resultFiles: string[] = [];
+  const writeResultFile = function (filePath: string, content: string): void {
+    writeFile(filePath, content);
+    resultFiles.push(filePath);
+  };
 
   // if a WQX or set of STORET files (no implemented yet) was passed in
   // to compare it to the google drive samples
@@ -855,24 +868,106 @@ const createTSVfileForImport = function (comparison: Comparison | null, sortedSa
 
     console.log("Creating fileContent for all samples");
 
-    writeFile(getFilePath('new-all'), createFileContentFromList(sortedSamples, config.ignoreNoNutrientSamples));
-    return;
+    writeResultFile(getFilePath('new-all'), createFileContentFromList(sortedSamples, config.ignoreNoNutrientSamples));
+    return resultFiles;
   }
 
   // these are the samples that need to be added to WQX
   // problem: empty samples are being included here and then filtered out in createFileContentFromList
   if (Object.keys(comparison.samplesToAddKV).length > 0) {
-    writeFile(getFilePath('new-add'), createFileContentFromList(Object.values(comparison.samplesToAddKV).sort(sortAscendingByDateAndTime), config.ignoreNoNutrientSamples));
+    writeResultFile(getFilePath('new-add'), createFileContentFromList(Object.values(comparison.samplesToAddKV).sort(sortAscendingByDateAndTime), config.ignoreNoNutrientSamples));
   }
 
   // samples that need updated
   if (Object.keys(comparison.samplesToUpdateKV).length > 0) {
-    writeFile(getFilePath('existing-update'), createFileContentFromList(Object.values(comparison.samplesToUpdateKV).sort(sortAscendingByDateAndTime), config.ignoreNoNutrientSamples));
+    writeResultFile(getFilePath('existing-update'), createFileContentFromList(Object.values(comparison.samplesToUpdateKV).sort(sortAscendingByDateAndTime), config.ignoreNoNutrientSamples));
   }
 
   if (comparison.activityIDsToDelete.length > 0) {
     writeFile(getFilePath('delete'), createDeleteFileContentFromList(comparison.activityIDsToDelete));
     issues.warning('wqx-load-order', `Load ${path.basename(getFilePath('delete'))} into WQX before ${path.basename(getFilePath('existing-update'))}, since the update adds back results in the deleted activities.`);
+  }
+  return resultFiles;
+};
+
+
+// The HUC 8 (hydrologic unit) code for the sites in each report region. In Hawai'i each island is one HUC 8.
+const REGION_HUC: Record<string, string> = {
+  WM: '20020000',  // Maui
+  SM: '20020000',  // Maui
+  LN: '20040000',  // Lana'i
+  MK: '20050000',  // Moloka'i
+};
+
+const csvField = function (value: string): string {
+  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+};
+
+// Finds the monitoring locations (sites) used in the load files that are not in WQX yet, and writes them to
+// an add-sites file in the format of the "Hui Monitoring Locations - v3" import configuration in WQX Web
+// (saved in ./import-configurations). Also warns about sites whose name or location in the Site Codes sheet
+// differs from WQX.
+const checkMonitoringLocations = function (sites: Sites, resultFiles: string[]): void {
+
+  if (config.stationFile === '') {
+    console.log('No station file, so the monitoring locations in WQX were not checked');
+    return;
+  }
+  const stations = readWQPStationFile(config.stationFile, issues);
+  console.log(`Found ${Object.keys(stations).length} monitoring locations in WQX`);
+
+  for (const [id, station] of Object.entries(stations)) {
+    const site = sites[id];
+    if (! site) {
+      continue;
+    }
+    const differences: string[] = [];
+    if (site.Site_Name !== station.Monitoring_Location_Name) {
+      differences.push(`name "${site.Site_Name}" vs "${station.Monitoring_Location_Name}"`);
+    }
+    if (parseFloat(site.Lat) !== parseFloat(station.Latitude) || parseFloat(site.Long) !== parseFloat(station.Longitude)) {
+      differences.push(`location ${site.Lat}, ${site.Long} vs ${station.Latitude}, ${station.Longitude}`);
+    }
+    if (differences.length > 0) {
+      issues.warning('wqx-site-differs', `${id}: Site Codes and WQX differ: ${differences.join('; ')}. Update one of them so they match.`,
+        { source: path.basename(config.stationFile) });
+    }
+  }
+
+  // the Monitoring Location ID is the first column of the load files
+  const usedIDs = new Set<string>();
+  for (const filePath of resultFiles) {
+    for (const line of fs.readFileSync(filePath, 'utf8').split('\n').slice(1)) {
+      const id = line.split('\t')[0];
+      if (id) {
+        usedIDs.add(id);
+      }
+    }
+  }
+
+  const newIDs: string[] = [];
+  let content = 'Monitoring Location ID,Monitoring Location Name,Monitoring Location Latitude,Monitoring Location Longitude,HUC 8\n';
+  for (const id of [...usedIDs].sort()) {
+    if (stations[id]) {
+      continue;
+    }
+    const site = sites[id];
+    const huc = site ? REGION_HUC[site.Region] : undefined;
+    if (! site || ! huc) {
+      issues.error('wqx-site-missing',
+        `${id} is not in WQX, and it can not be added because ${site ? 'it has no Region' : 'it is not'} in the Site Codes sheet.`);
+      continue;
+    }
+    content += [site.Hui_ID, site.Site_Name, site.Lat, site.Long, huc].map(csvField).join(',') + '\n';
+    newIDs.push(id);
+  }
+
+  if (newIDs.length > 0) {
+    const filePath = path.join(config.directoryForFiles, `${config.basenameForFiles}.add-sites.csv`);
+    writeFile(filePath, content);
+    const loadFiles = resultFiles.map(resultFile => path.basename(resultFile)).join(' and ');
+    issues.warning('wqx-new-sites',
+      `${newIDs.join(', ')} are not in WQX. Import ${path.basename(filePath)} as Monitoring Locations with the "Hui Monitoring Locations - v3" configuration before loading ${loadFiles}.`);
   }
 };
 
@@ -1148,7 +1243,8 @@ const main = function (): void {
 
   printLookupData(sites);
   const sortedSamples = Object.values(gsSamplesKV).sort(sortAscendingByDateAndTime);
-  createTSVfileForImport(comparison, sortedSamples);
+  const resultFiles = createTSVfileForImport(comparison, sortedSamples);
+  checkMonitoringLocations(sites, resultFiles);
 };
 
 runWithIssueSummary(issues, main, "No WQX load files were written.");
