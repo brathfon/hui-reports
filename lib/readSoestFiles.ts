@@ -59,8 +59,24 @@ const dateFromFilename = function(filename: string): string | undefined {
 };
 
 
-const readSoestFile = function(soestFile: string, knownSites: Sites, issues: IssueLog): NutrientSample[] {
-  const lineList: NutrientSample[] = [];
+interface SourcedNutrientSample {
+  sample: NutrientSample;
+  source: string;  // file and line, ex: MNMRC_250219_126_S.Maui.csv line 21
+}
+
+const MEASUREMENT_FIELDS = ['TotalN', 'TotalP', 'Phosphate', 'Silicate', 'NNN', 'NH4'] as const;
+
+const formatMeasurements = function(sample: NutrientSample): string {
+  return MEASUREMENT_FIELDS.map(field => `${field} ${sample[field]}`).join(', ');
+};
+
+const sameMeasurements = function(a: NutrientSample, b: NutrientSample): boolean {
+  return MEASUREMENT_FIELDS.every(field => a[field] === b[field]);
+};
+
+
+const readSoestFile = function(soestFile: string, knownSites: Sites, issues: IssueLog): SourcedNutrientSample[] {
+  const lineList: SourcedNutrientSample[] = [];
   const contents = fs.readFileSync(soestFile, 'utf8')
   let foundIDLine = false;  // second header line starts with ID
   const filename = path.basename(soestFile);
@@ -119,7 +135,7 @@ const readSoestFile = function(soestFile: string, knownSites: Sites, issues: Iss
                  issues.warning('nutrient-p-sum', `Phosphate of ${obj['Phosphate']} > TotalP of ${obj['TotalP']}`,
                    { sampleId: sampleID, source });
                }
-               lineList.push(obj);
+               lineList.push({ sample: obj, source });
             } // is known site
             else {
               issues.error('nutrient-unknown-site', `found unknown site code "${siteCode}". Line: ${line}`,
@@ -148,16 +164,33 @@ export const readSoestFiles = function(directory: string, knownSites: Sites, iss
   // this is what is returned: an object whos attributes are the combination of the code
   // and the date that site was collected.
   const locDateHash: NutrientSamples = {};
+  const sourceOf: Record<string, string> = {};  // same keys as locDateHash, value is where the sample was read
 
   const soestFiles = getSoestFiles(directory); // returning a list of paths of the sheet files
 
   for (const soestFile of soestFiles) {
     console.log("-- reading Soest file: " + path.basename(soestFile));
     const siteSamples = readSoestFile(soestFile, knownSites, issues);  // returns a list of objects, each object a site sample
-    for (const siteSample of siteSamples) {
+    for (const { sample: siteSample, source } of siteSamples) {
       //console.log("siteSample " + util.inspect(siteSample, false, null));
       const hashID = siteSample.Location + "-" + siteSample.Date;
+      const previous = locDateHash[hashID];
+      // A later file replacing a sample usually means the lab mislabeled sample IDs (ex: reusing
+      // the dates from the previous batch), so the earlier results are silently lost.
+      if (previous) {
+        if (sameMeasurements(previous, siteSample)) {
+          issues.info('nutrient-duplicate', `sample also in ${sourceOf[hashID]} with the same values`,
+            { sampleId: siteSample.SampleID, source });
+        }
+        else {
+          issues.warning('nutrient-overwrite',
+            `replaces results from ${sourceOf[hashID]} (${formatMeasurements(previous)}) ` +
+            `with (${formatMeasurements(siteSample)}); check the sample IDs in both files`,
+            { sampleId: siteSample.SampleID, source });
+        }
+      }
       locDateHash[hashID] = siteSample;
+      sourceOf[hashID] = source;
     }
   }
   //console.log("sites " + util.inspect(locDateHash, false, null));
